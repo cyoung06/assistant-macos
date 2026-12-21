@@ -11,6 +11,8 @@ import SwiftUI
 struct NotebookView: View {
     @StateObject private var model: NotebookModel
     @State private var deleting = false
+    /** The tool whose size is being picked (its popover open). */
+    @State private var sizing: NotebookModel.Tool?
 
     init(path: String) {
         _model = StateObject(wrappedValue: NotebookModel(path: path))
@@ -25,6 +27,12 @@ struct NotebookView: View {
                     .help(model.status)
                 if model.status != "Live" { Text(model.status).font(.caption).foregroundStyle(.secondary) }
                 Spacer()
+                // Also Edit › Undo and Redo (⌘Z, ⇧⌘Z): the window's own undo.
+                IconButton("Undo (⌘Z)", symbol: "arrow.uturn.backward") { model.undo() }
+                    .disabled(!model.canUndo)
+                IconButton("Redo (⇧⌘Z)", symbol: "arrow.uturn.forward") { model.redo() }
+                    .disabled(!model.canRedo)
+                Divider().frame(height: 16)
                 if !model.pageIds.isEmpty {
                     Text("\(model.current + 1) / \(model.pageIds.count)").font(.callout).foregroundStyle(.secondary).monospacedDigit()
                 }
@@ -82,7 +90,8 @@ extension NotebookView {
     private var tools: some View {
         VStack(spacing: 10) {
             ForEach([(NotebookModel.Tool.pen, "Pen", "pencil"), (.highlighter, "Highlighter", "highlighter"), (.fading, "Fading Pen (gone 4 s after you stop)", "scribble.variable"), (.eraser, "Eraser", "eraser")], id: \.1) { tool, name, symbol in
-                Button { model.tool = tool } label: {
+                // Picked again, a tool shows its size (as on the tablet).
+                Button { if model.tool == tool && tool != .fading { sizing = tool } else { model.tool = tool } } label: {
                     Image(systemName: symbol)
                         .font(.system(size: 15, weight: .medium))
                         .frame(width: 30, height: 30)
@@ -90,8 +99,11 @@ extension NotebookView {
                         .foregroundStyle(model.tool == tool ? Color.accentColor : Color.primary)
                 }
                 .buttonStyle(.plain)
-                .help(name)
+                .help(tool == .fading ? name : "\(name) (click again for its size)")
                 .accessibilityLabel(name)
+                .popover(isPresented: Binding(get: { sizing == tool }, set: { if !$0 { sizing = nil } }), arrowEdge: .leading) {
+                    SizePicker(model: model, tool: tool, name: name)
+                }
             }
             if model.tool != .eraser && model.tool != .fading {
                 Divider().frame(width: 22)
@@ -116,6 +128,32 @@ extension NotebookView {
     }
 }
 
+/** A tool's size: a slider over its range, and what a line that size looks like. */
+private struct SizePicker: View {
+    @ObservedObject var model: NotebookModel
+    let tool: NotebookModel.Tool
+    let name: String
+
+    var body: some View {
+        let range = NotebookModel.sizes[tool] ?? 1...1
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Text(name).font(.headline)
+                Spacer()
+                Text(String(format: "%.2g pt", model.size(of: tool))).font(.callout).monospacedDigit().foregroundStyle(.secondary)
+            }
+            Slider(value: Binding(get: { Double(model.size(of: tool)) }, set: { model.setSize(Float($0), of: tool) }), in: Double(range.lowerBound)...Double(range.upperBound))
+            // As wide as it writes at the page's actual size (an eraser: its reach).
+            Capsule()
+                .fill(tool == .eraser ? Color.secondary.opacity(0.4) : Color(nsColor: argbColor(model.palette(for: tool)[model.color % 4] | (tool == .highlighter ? 0 : 0xff000000))))
+                .frame(width: tool == .eraser ? CGFloat(model.size(of: tool)) * 2 : 160, height: max(1, CGFloat(model.size(of: tool)) * (tool == .eraser ? 2 : 1)))
+                .frame(maxWidth: .infinity, minHeight: 50)
+        }
+        .padding(14)
+        .frame(width: 240)
+    }
+}
+
 /** ARGB as a colour. */
 private func argbColor(_ argb: UInt32) -> NSColor {
     NSColor(srgbRed: CGFloat((argb >> 16) & 255) / 255, green: CGFloat((argb >> 8) & 255) / 255, blue: CGFloat(argb & 255) / 255, alpha: CGFloat(argb >> 24) / 255)
@@ -137,6 +175,34 @@ final class NotebookModel: NSObject, ObservableObject, PDFPageOverlayViewProvide
     }
     @Published var color = 0
     @Published var style = "plain"
+
+    /** Sizes (kept between notebooks): pen and highlighter widths in points, the eraser's reach in points. */
+    static let sizes: [Tool: ClosedRange<Float>] = [.pen: 0.15...4, .highlighter: 3...24, .eraser: 2...24]
+    @Published private var penWidth = NotebookModel.kept("notebookPenWidth", 0.6, .pen)
+    @Published private var highlighterWidth = NotebookModel.kept("notebookHighlighterWidth", 9, .highlighter)
+    @Published private var eraserRadius = NotebookModel.kept("notebookEraserRadius", 6, .eraser)
+
+    private static func kept(_ key: String, _ fallback: Float, _ tool: Tool) -> Float {
+        guard let v = UserDefaults.standard.object(forKey: key) as? NSNumber else { return fallback }
+        let r = sizes[tool]!
+        return min(max(v.floatValue, r.lowerBound), r.upperBound)
+    }
+
+    func size(of tool: Tool) -> Float {
+        switch tool { case .pen, .fading: penWidth; case .highlighter: highlighterWidth; case .eraser: eraserRadius }
+    }
+
+    func setSize(_ v: Float, of tool: Tool) {
+        switch tool {
+        case .pen, .fading: penWidth = v; UserDefaults.standard.set(v, forKey: "notebookPenWidth")
+        case .highlighter: highlighterWidth = v; UserDefaults.standard.set(v, forKey: "notebookHighlighterWidth")
+        case .eraser: eraserRadius = v; UserDefaults.standard.set(v, forKey: "notebookEraserRadius")
+        }
+    }
+
+    /** Whether there's something of this window's to undo or redo (for the buttons). */
+    @Published private(set) var canUndo = false
+    @Published private(set) var canRedo = false
     /** The pages' ids, in order, and the page in view (its index). */
     @Published private(set) var pageIds: [String] = []
     @Published private(set) var current = 0
@@ -144,7 +210,8 @@ final class NotebookModel: NSObject, ObservableObject, PDFPageOverlayViewProvide
     var bookmarked: Bool { pageIds.indices.contains(current) && bookmarks.contains(pageIds[current]) }
     /** Where the pages show (set as it's made). */
     private weak var view: PDFView?
-    var palette: [UInt32] { tool == .highlighter ? highlighters : pens }
+    var palette: [UInt32] { palette(for: tool) }
+    func palette(for tool: Tool) -> [UInt32] { tool == .highlighter ? highlighters : pens }
 
     private let notebook: NotebookDocument
     private var baseHash = ""
@@ -190,6 +257,7 @@ final class NotebookModel: NSObject, ObservableObject, PDFPageOverlayViewProvide
     func close() {
         guard !closed else { return }
         closed = true
+        undoManager?.removeAllActions(withTarget: self)
         Task { await notebook.close() }
     }
 
@@ -330,6 +398,7 @@ final class NotebookModel: NSObject, ObservableObject, PDFPageOverlayViewProvide
     /** The page in view gone, with what's on it. */
     func deletePage() {
         guard pageIds.indices.contains(current), pageIds.count > 1 else { return }
+        forgetUndo()
         notebook.edit([.removePage(id: pageIds[current])])
         Task { await rebuild() }
     }
@@ -354,7 +423,7 @@ final class NotebookModel: NSObject, ObservableObject, PDFPageOverlayViewProvide
             return NotebookStroke(id: UUID().uuidString.lowercased(), page: page, tool: "fading", color: 0xffe53935, width: 3.2, points: points, outline: [outlineOf(points, width: 3.2, pen: false)], ink: nil, transform: nil)
         }
         let pen = tool != .highlighter
-        let width: Float = pen ? 0.6 : 9
+        let width: Float = pen ? penWidth : highlighterWidth
         return NotebookStroke(id: UUID().uuidString.lowercased(), page: page, tool: pen ? "pen" : "highlighter", color: palette[color % palette.count], width: width, points: points, outline: [outlineOf(points, width: width, pen: pen)], ink: nil, transform: nil)
     }
 
@@ -370,6 +439,7 @@ final class NotebookModel: NSObject, ObservableObject, PDFPageOverlayViewProvide
         notebook.edit([.putStroke(stroke: s)])
         strokes[s.page, default: [:]][s.id] = s
         redraw(s.page)
+        recordUndo(added: [s], erased: [], name: "Writing")
     }
 
     // ---- the fading pen: writing that goes 4 s after the last stroke, never kept ----
@@ -411,12 +481,75 @@ final class NotebookModel: NSObject, ObservableObject, PDFPageOverlayViewProvide
     }
 
     /** The eraser went over [at] (the notebook's points) on [page]: strokes within [r] of it go. */
-    func erase(on page: String, at: [CGPoint], r: Float) {
-        let hit = (strokes[page] ?? [:]).filter { _, s in at.contains { p in hits(s, Float(p.x), Float(p.y), r) } }.map(\.key)
+    func erase(on page: String, at: [CGPoint]) {
+        let r = eraserRadius
+        let hit = (strokes[page] ?? [:]).filter { _, s in at.contains { p in hits(s, Float(p.x), Float(p.y), r) } }
         guard !hit.isEmpty else { return }
-        notebook.edit(hit.map { NotebookEdit.removeStroke(id: $0) })
-        for id in hit { strokes[page]?[id] = nil }
+        notebook.edit(hit.keys.map { NotebookEdit.removeStroke(id: $0) })
+        for id in hit.keys { strokes[page]?[id] = nil }
         redraw(page)
+        if rubbed != nil { rubbed! += hit.values } else { recordUndo(added: [], erased: Array(hit.values), name: "Erasing") }
+    }
+
+    /** One pass of the eraser (mouse down to up): what it takes is undone together. */
+    private var rubbed: [NotebookStroke]?
+    func beginRub() { rubbed = [] }
+    func endRub() {
+        if let rubbed, !rubbed.isEmpty { recordUndo(added: [], erased: rubbed, name: "Erasing") }
+        rubbed = nil
+    }
+
+    // ---- undo: the window's (Edit › Undo, ⌘Z), for what's written and erased here ----
+
+    private var undoManager: UndoManager? { view?.undoManager }
+    private var watched: UndoManager?
+
+    /** [added] written and [erased] taken here: undoing takes back the one and puts back the other. */
+    private func recordUndo(added: [NotebookStroke], erased: [NotebookStroke], name: String) {
+        guard let undo = undoManager else { return }
+        watch(undo)
+        undo.registerUndo(withTarget: self) { model in model.revert(added: added, erased: erased, name: name) }
+        undo.setActionName(name)
+        updateUndo()
+    }
+
+    /** Undoes (or, undone, redoes) a change: registered the other way round, which is its redo. */
+    private func revert(added: [NotebookStroke], erased: [NotebookStroke], name: String) {
+        var edits = added.map { NotebookEdit.removeStroke(id: $0.id) }
+        for s in added { strokes[s.page]?[s.id] = nil; redraw(s.page) }
+        // Put back on pages that are still there.
+        let back = erased.filter { pageIds.contains($0.page) }
+        edits += back.map { NotebookEdit.putStroke(stroke: $0) }
+        for s in back { strokes[s.page, default: [:]][s.id] = s; redraw(s.page) }
+        if !edits.isEmpty { notebook.edit(edits) }
+        undoManager?.registerUndo(withTarget: self) { model in model.revert(added: back, erased: added, name: name) }
+        undoManager?.setActionName(name)
+        updateUndo()
+    }
+
+    func undo() { undoManager?.undo() }
+    func redo() { undoManager?.redo() }
+
+    private func updateUndo() {
+        canUndo = undoManager?.canUndo ?? false
+        canRedo = undoManager?.canRedo ?? false
+    }
+
+    /** Undo from the Edit menu too: the buttons follow it. */
+    private func watch(_ undo: UndoManager) {
+        guard watched !== undo else { return }
+        watched = undo
+        for name in [Notification.Name.NSUndoManagerDidUndoChange, .NSUndoManagerDidRedoChange, .NSUndoManagerDidCloseUndoGroup] {
+            NotificationCenter.default.addObserver(forName: name, object: undo, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.updateUndo() }
+            }
+        }
+    }
+
+    /** Pages added or gone: what was undoable may point at pages that aren't there. */
+    private func forgetUndo() {
+        undoManager?.removeAllActions(withTarget: self)
+        updateUndo()
     }
 }
 
@@ -528,6 +661,7 @@ final class PageInk: NSView {
         guard let model, let p = point(event) else { return }
         if model.tool == .eraser {
             rubbed = nil
+            model.beginRub()
             rub(to: p)
             return
         }
@@ -546,6 +680,7 @@ final class PageInk: NSView {
 
     override func mouseUp(with event: NSEvent) {
         if let drawing, let model { model.put(model.stroke(drawing, on: id)) }
+        if rubbed != nil { model?.endRub() }
         drawing = nil
         rubbed = nil
         needsDisplay = true
@@ -555,7 +690,7 @@ final class PageInk: NSView {
         let from = rubbed ?? p
         let steps = max(1, Int((hypot(p.x - from.x, p.y - from.y) / 3).rounded(.up)))
         let at = (0...steps).map { i in CGPoint(x: from.x + (p.x - from.x) * CGFloat(i) / CGFloat(steps), y: from.y + (p.y - from.y) * CGFloat(i) / CGFloat(steps)) }
-        model?.erase(on: id, at: at, r: 6)
+        model?.erase(on: id, at: at)
         rubbed = p
     }
 }

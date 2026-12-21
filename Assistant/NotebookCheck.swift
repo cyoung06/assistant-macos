@@ -70,14 +70,21 @@ enum NotebookCheck {
             let inWindow = view.convert(view.convert(p, from: page), to: nil)
             return NSEvent.mouseEvent(with: type, location: inWindow, modifierFlags: [], timestamp: 0, windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1)!
         }
+        // These events don't go through the app, so there's no event to group undo by: each gesture is
+        // its own undo group, as each real mouse event would be.
+        view.undoManager?.groupsByEvent = false
+        func gesture(_ moves: () -> Void) { view.undoManager?.beginUndoGrouping(); moves(); view.undoManager?.endUndoGrouping() }
         let before = Set((model.strokes[ink.id] ?? [:]).keys)
         model.tool = .pen
         model.color = 2
         // Where the mouse lands: the page's overlay, as PDFKit hit-tests it in markup mode.
-        check("the pen goes to the page's overlay", view.window?.contentView?.hitTest(view.window!.contentView!.convert(event(.leftMouseDown, points[0]).locationInWindow, from: nil)) === ink)
-        ink.mouseDown(with: event(.leftMouseDown, points[0]))
-        for p in points.dropFirst() { ink.mouseDragged(with: event(.leftMouseDragged, p)) }
-        ink.mouseUp(with: event(.leftMouseUp, points.last!))
+        let hit = view.window?.contentView?.hitTest(view.window!.contentView!.convert(event(.leftMouseDown, points[0]).locationInWindow, from: nil))
+        check("the pen goes to the page's overlay\(hit === ink ? "" : " (got \(hit.map { String(describing: type(of: $0)) } ?? "nothing"))")", hit === ink)
+        gesture {
+            ink.mouseDown(with: event(.leftMouseDown, points[0]))
+            for p in points.dropFirst() { ink.mouseDragged(with: event(.leftMouseDragged, p)) }
+            ink.mouseUp(with: event(.leftMouseUp, points.last!))
+        }
         let added = (model.strokes[ink.id] ?? [:]).values.filter { !before.contains($0.id) }
         check("writes a stroke where the mouse went (\(added.count) new)", added.count == 1 && abs(CGFloat(added.first?.points.first ?? 0) - (points[0].x - crop.minX)) < 1)
         guard let stroke = added.first else { return false }
@@ -97,11 +104,40 @@ enum NotebookCheck {
         // Erased with the eraser, swept across it.
         model.tool = .eraser
         let mid = points[5]
-        ink.mouseDown(with: event(.leftMouseDown, CGPoint(x: mid.x, y: mid.y + 20)))
-        ink.mouseDragged(with: event(.leftMouseDragged, CGPoint(x: mid.x, y: mid.y - 20)))
-        ink.mouseUp(with: event(.leftMouseUp, CGPoint(x: mid.x, y: mid.y - 20)))
+        gesture {
+            ink.mouseDown(with: event(.leftMouseDown, CGPoint(x: mid.x, y: mid.y + 20)))
+            ink.mouseDragged(with: event(.leftMouseDragged, CGPoint(x: mid.x, y: mid.y - 20)))
+            ink.mouseUp(with: event(.leftMouseUp, CGPoint(x: mid.x, y: mid.y - 20)))
+        }
         check("erases it", model.strokes[ink.id]?[stroke.id] == nil)
         check("the server takes it out of the PDF", await written(path) { !$0.contains(stroke.id) })
+
+        // Undo and redo (the window's, as Edit › Undo and ⌘Z): the erasing, then the writing.
+        check("can undo the erasing", model.canUndo)
+        model.undo()
+        check("undoing puts the stroke back", model.strokes[ink.id]?[stroke.id] != nil)
+        check("the server puts it back in the PDF", await written(path) { $0.contains(stroke.id) })
+        model.redo()
+        check("redoing erases it again", model.strokes[ink.id]?[stroke.id] == nil)
+        model.undo()
+        model.undo()
+        check("undoing the writing takes it away (and it can be redone)", model.strokes[ink.id]?[stroke.id] == nil && model.canRedo)
+        check("the server has it out of the PDF", await written(path) { !$0.contains(stroke.id) })
+
+        // A thicker pen (the size put back as it was: it's kept between notebooks).
+        let was = model.size(of: .pen)
+        model.setSize(2, of: .pen)
+        model.tool = .pen
+        let before2 = Set((model.strokes[ink.id] ?? [:]).keys)
+        gesture {
+            ink.mouseDown(with: event(.leftMouseDown, points[0]))
+            for p in points.dropFirst() { ink.mouseDragged(with: event(.leftMouseDragged, p)) }
+            ink.mouseUp(with: event(.leftMouseUp, points.last!))
+        }
+        model.setSize(was, of: .pen)
+        let thick = (model.strokes[ink.id] ?? [:]).values.filter { !before2.contains($0.id) }
+        check("writes at the size picked (\(thick.first?.width ?? 0) pt)", thick.count == 1 && thick.first?.width == 2)
+        model.undo()
 
         // Pages and bookmarks, as another device sees them.
         let other = NotebookDocument(path: path)
