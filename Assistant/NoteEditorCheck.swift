@@ -90,6 +90,18 @@ enum NoteEditorCheck {
             await wait { editor.text.hasPrefix("elsewhere\n") }
             check("shows a write from elsewhere", editor.text == "elsewhere\n" + written)
             check("keeps the cursor where it was in the text", editor.textView.selectedRange().location == cursor + ("elsewhere\n" as NSString).length)
+
+            // A note longer than the window scrolls: the text grows past what shows, and a scroll down moves it.
+            let long = (1...150).map { "Line \($0) of a long note." }.joined(separator: "\n\n")
+            try await api.driveWrite(path, Data(long.utf8), type: "text/markdown")
+            await wait { editor.text.hasPrefix("Line 1 ") }
+            editor.textView.layoutManager?.ensureLayout(for: editor.textView.textContainer!)
+            let shown = editor.scrollView.contentSize.height
+            check("a long note is taller than the window (\(Int(editor.textView.frame.height)) pt, \(Int(shown)) shown)", editor.textView.frame.height > shown * 2)
+            // To the end, as the scroll view allows it (only as far as there's text below).
+            editor.textView.scrollToEndOfDocument(nil)
+            let top = editor.scrollView.contentView.bounds.minY
+            check("scrolls down to the end (\(Int(top)) pt)", top > shown && top + shown >= editor.textView.frame.height - 1)
         } catch {
             check("no errors (\(error.localizedDescription))", false)
         }

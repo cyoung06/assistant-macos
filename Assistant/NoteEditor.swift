@@ -55,7 +55,11 @@ final class NoteEditor: NSObject, ObservableObject, NSTextViewDelegate, NSTextSt
         view.isAutomaticDashSubstitutionEnabled = false
         view.isAutomaticTextReplacementEnabled = false
         view.drawsBackground = true
+        // Grows down with the text (so the scroll view has something to scroll), never sideways. A text view
+        // made from a frame and a container gets a maximum size no bigger than its frame otherwise.
         view.isVerticallyResizable = true
+        view.isHorizontallyResizable = false
+        view.maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
         view.autoresizingMask = [.width]
         view.isEditable = false
         return view
