@@ -79,6 +79,7 @@
 		AFB80A56CF45C4A1DCD927CC /* DriveClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = 85BF8F6CF09B957CE14A0E9A /* DriveClient.swift */; };
 		B90E5D7EE553D3D99C799B39 /* CalendarLayout.swift in Sources */ = {isa = PBXBuildFile; fileRef = 907C5C215991FDCCB2EDF98F /* CalendarLayout.swift */; };
 		BAA2339C9EC23E2AD3341195 /* ExportView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 93CE48D6B5BAA49E8EA2AE63 /* ExportView.swift */; };
+		C087FE8C88C684A1438A9F1C /* PdfPassword.swift in Sources */ = {isa = PBXBuildFile; fileRef = 101A063DAEE4DFBF12011641 /* PdfPassword.swift */; };
 		C60E362C5D9BBDBD272D3A78 /* NoteEditorCheck.swift in Sources */ = {isa = PBXBuildFile; fileRef = BFC7A44C26FCDF2538EBD0A9 /* NoteEditorCheck.swift */; };
 		DEAA3CBB62477FF1241A502C /* DriveDomain.swift in Sources */ = {isa = PBXBuildFile; fileRef = E70C85F1D0A801931F056B50 /* DriveDomain.swift */; };
 		DECBBB1F45D12FB48F876350 /* NoteDocument.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0152D8A8F0B3D64B2F303BA4 /* NoteDocument.swift */; };
@@ -148,6 +149,7 @@
 		080FB3FD0DAD23681090B016 /* TrashView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TrashView.swift; sourceTree = "<group>"; };
 		0A1A4B8C0DF6503075DECD0D /* ShareExtension.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = ShareExtension.appex; sourceTree = BUILT_PRODUCTS_DIR; };
 		0A20A9483B2B64425BF1A36D /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist; path = Info.plist; sourceTree = "<group>"; };
+		101A063DAEE4DFBF12011641 /* PdfPassword.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PdfPassword.swift; sourceTree = "<group>"; };
 		10E0E631AA38C1EC342C8804 /* AssistantAPI */ = {isa = PBXFileReference; lastKnownFileType = folder; name = AssistantAPI; path = Packages/AssistantAPI; sourceTree = SOURCE_ROOT; };
 		1C0E9EA2272E7167681C453D /* NoteCore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NoteCore.swift; sourceTree = "<group>"; };
 		1FF889D728C9AC88CCF20C8B /* Item.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Item.swift; sourceTree = "<group>"; };
@@ -336,6 +338,7 @@
 				990A0B3BBDF5B1A42896F9A6 /* NoteEditor.swift */,
 				BFC7A44C26FCDF2538EBD0A9 /* NoteEditorCheck.swift */,
 				9321E28419EFFB72CCEB2891 /* PaletteView.swift */,
+				101A063DAEE4DFBF12011641 /* PdfPassword.swift */,
 				854FC7D59E747EF8FF2CEB3B /* ProjectScheduleView.swift */,
 				576ED3440CE0DE6BAB9FA2E6 /* SettingsView.swift */,
 				E39213900A45F2DF0041D1B9 /* SplitView.swift */,
@@ -644,6 +647,7 @@
 				13EAE8E66F864C5572C361C6 /* NotebookDocument.swift in Sources */,
 				291EB8F3A7325C5099807962 /* NotebookView.swift in Sources */,
 				1153ECFC92CB08AA3543952D /* PaletteView.swift in Sources */,
+				C087FE8C88C684A1438A9F1C /* PdfPassword.swift in Sources */,
 				84AEB21967AF9500B2808650 /* ProjectScheduleView.swift in Sources */,
 				316B36E0DAC8A09C76EFF8B2 /* SettingsView.swift in Sources */,
 				E90924A401C7D0C45D93A47B /* SplitView.swift in Sources */,

@@ -144,7 +144,10 @@ final class DriveStore: ObservableObject {
                 let isDir = (try? url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) ?? false
                 // Numbered if the name's taken: never over a file that's there.
                 if !isDir {
-                    try await api.driveCreate(folder + url.lastPathComponent) { try await api.driveUpload($0, from: url) }
+                    // A PDF with a password: asked for, and uploaded without it (see PdfPassword).
+                    let up = PdfPassword.prepared(url)
+                    defer { up.done() }
+                    try await api.driveCreate(folder + url.lastPathComponent) { try await api.driveUpload($0, from: up.url) }
                     continue
                 }
                 let base = url.deletingLastPathComponent().path + "/"
@@ -152,7 +155,9 @@ final class DriveStore: ObservableObject {
                 let files = FileManager.default.enumerator(at: url, includingPropertiesForKeys: [.isRegularFileKey], options: [.skipsHiddenFiles])
                 while let f = files?.nextObject() as? URL {
                     guard (try? f.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true else { continue }
-                    try await api.driveCreate(folder + f.path.dropFirst(base.count)) { try await api.driveUpload($0, from: f) }
+                    let up = PdfPassword.prepared(f)
+                    defer { up.done() }
+                    try await api.driveCreate(folder + f.path.dropFirst(base.count)) { try await api.driveUpload($0, from: up.url) }
                 }
             }
         }
