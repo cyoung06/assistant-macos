@@ -139,6 +139,45 @@ enum NotebookCheck {
         check("writes at the size picked (\(thick.first?.width ?? 0) pt)", thick.count == 1 && thick.first?.width == 2)
         model.undo()
 
+        // A text box: clicked in with the text tool, typed in, seen by the server, moved, undone.
+        model.tool = .text
+        let at = CGPoint(x: crop.minX + 100, y: crop.maxY - 200)
+        gesture {
+            ink.mouseDown(with: event(.leftMouseDown, at))
+            ink.mouseUp(with: event(.leftMouseUp, at))
+        }
+        let typing = find(TextBoxEditor.self, in: ink)
+        check("the text tool opens a box to type in", typing != nil && model.editingText != nil)
+        typing?.insertText("확률 HW3 · problem 2", replacementRange: NSRange(location: NSNotFound, length: 0))
+        let box = model.editingText?.box
+        check("what's typed is in the notebook (\(box?.text ?? "nothing"))", box.flatMap { model.texts[ink.id]?[$0.id]?.text } == "확률 HW3 · problem 2")
+        gesture { model.endText() }
+        if let snapshot, let whole = window.contentView, let rep = whole.bitmapImageRepForCachingDisplay(in: whole.bounds) {
+            // The box as it shows once typed (drawn on the page, not in its editor).
+            whole.cacheDisplay(in: whole.bounds, to: rep)
+            try? rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: snapshot.replacingOccurrences(of: ".png", with: "-text.png")))
+        }
+        check("done typing, its editor goes", find(TextBoxEditor.self, in: ink) == nil && model.editingText == nil)
+        if let box {
+            check("the server writes it into the PDF", await written(path) { $0.contains(box.id) })
+            // Dragged by its text to the right.
+            let grab = CGPoint(x: at.x + 10, y: at.y)
+            gesture {
+                ink.mouseDown(with: event(.leftMouseDown, grab))
+                ink.mouseDragged(with: event(.leftMouseDragged, CGPoint(x: grab.x + 30, y: grab.y)))
+                ink.mouseDragged(with: event(.leftMouseDragged, CGPoint(x: grab.x + 60, y: grab.y)))
+                ink.mouseUp(with: event(.leftMouseUp, CGPoint(x: grab.x + 60, y: grab.y)))
+            }
+            let movedX = model.texts[ink.id]?[box.id]?.rect.first ?? 0
+            check("dragging it moves it (x \(box.rect[0]) → \(movedX))", abs(movedX - box.rect[0] - 60) < 1 && model.editingText == nil)
+            model.undo()
+            check("undo puts it back where it was", abs((model.texts[ink.id]?[box.id]?.rect.first ?? 0) - box.rect[0]) < 1)
+            model.undo()
+            check("undo again takes the box away", model.texts[ink.id]?[box.id] == nil)
+            check("the server takes it out of the PDF", await written(path) { !$0.contains(box.id) })
+        }
+        model.tool = .pen
+
         // Pages and bookmarks, as another device sees them.
         let other = NotebookDocument(path: path)
         do { try await other.open() } catch { check("opens it a second time", false); return false }

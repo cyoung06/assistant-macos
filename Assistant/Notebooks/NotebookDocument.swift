@@ -97,6 +97,7 @@ final class NotebookDocument {
     var pages: [NotebookPage] { doc.pages() }
     var strokes: [NotebookStroke] { doc.strokes() }
     var images: [NotebookImage] { doc.images() }
+    var texts: [NotebookText] { doc.texts() }
     /** The bookmarked pages' ids. */
     var bookmarks: [String] { doc.bookmarks() }
     /** The base PDF's hash (see [blob]). */

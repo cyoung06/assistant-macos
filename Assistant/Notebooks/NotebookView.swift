@@ -89,7 +89,7 @@ extension NotebookView {
     /** The pen, highlighter and eraser, and the colours: a pill over the page's edge, as on the tablet. */
     private var tools: some View {
         VStack(spacing: 10) {
-            ForEach([(NotebookModel.Tool.pen, "Pen", "pencil"), (.highlighter, "Highlighter", "highlighter"), (.fading, "Fading Pen (gone 4 s after you stop)", "scribble.variable"), (.eraser, "Eraser", "eraser")], id: \.1) { tool, name, symbol in
+            ForEach([(NotebookModel.Tool.pen, "Pen", "pencil"), (.highlighter, "Highlighter", "highlighter"), (.fading, "Fading Pen (gone 4 s after you stop)", "scribble.variable"), (.eraser, "Eraser", "eraser"), (.text, "Text (click to type, drag a box to move it)", "textformat")], id: \.1) { tool, name, symbol in
                 // Picked again, a tool shows its size (as on the tablet).
                 Button { if model.tool == tool && tool != .fading { sizing = tool } else { model.tool = tool } } label: {
                     Image(systemName: symbol)
@@ -143,16 +143,25 @@ private struct SizePicker: View {
                 Text(String(format: "%.2g pt", model.size(of: tool))).font(.callout).monospacedDigit().foregroundStyle(.secondary)
             }
             Slider(value: Binding(get: { Double(model.size(of: tool)) }, set: { model.setSize(Float($0), of: tool) }), in: Double(range.lowerBound)...Double(range.upperBound))
+            if tool == .text {
+                Text("Aa 가나 123").font(.custom("Pretendard-Regular", size: CGFloat(model.size(of: tool))))
+                    .foregroundStyle(Color(nsColor: argbColor(model.palette(for: .pen)[model.color % 4])))
+                    .frame(maxWidth: .infinity, minHeight: 50)
+            } else {
             // As wide as it writes at the page's actual size (an eraser: its reach).
             Capsule()
                 .fill(tool == .eraser ? Color.secondary.opacity(0.4) : Color(nsColor: argbColor(model.palette(for: tool)[model.color % 4] | (tool == .highlighter ? 0 : 0xff000000))))
                 .frame(width: tool == .eraser ? CGFloat(model.size(of: tool)) * 2 : 160, height: max(1, CGFloat(model.size(of: tool)) * (tool == .eraser ? 2 : 1)))
                 .frame(maxWidth: .infinity, minHeight: 50)
+            }
         }
         .padding(14)
         .frame(width: 240)
     }
 }
+
+/** ARGB as a colour (for the notebook's other files). */
+func notebookColor(_ argb: UInt32) -> NSColor { argbColor(argb) }
 
 /** ARGB as a colour. */
 private func argbColor(_ argb: UInt32) -> NSColor {
@@ -166,21 +175,27 @@ private let highlighters: [UInt32] = [0x66ffd600, 0x6634c759, 0x66ff7eb6, 0x6640
 @MainActor
 final class NotebookModel: NSObject, ObservableObject, PDFPageOverlayViewProvider {
     /** [fading]: a pen whose writing fades 4 s after the last stroke (to point things out); never kept. */
-    enum Tool { case pen, highlighter, fading, eraser }
+    enum Tool { case pen, highlighter, fading, eraser, text }
 
     @Published var status = "Opening…"
     @Published var tool: Tool = .pen {
         // Another tool picked: the fading pen's writing goes now.
-        didSet { if oldValue == .fading && tool != .fading && !fading.isEmpty && fadingAlpha == 1 { fadeLater(after: 0) } }
+        didSet {
+            if oldValue == .fading && tool != .fading && !fading.isEmpty && fadingAlpha == 1 { fadeLater(after: 0) }
+            // Another tool: typing in a box is done.
+            if tool != .text { endText() }
+            for o in overlays.values { if let v = o.view { v.window?.invalidateCursorRects(for: v) } }
+        }
     }
     @Published var color = 0
     @Published var style = "plain"
 
     /** Sizes (kept between notebooks): pen and highlighter widths in points, the eraser's reach in points. */
-    static let sizes: [Tool: ClosedRange<Float>] = [.pen: 0.15...4, .highlighter: 3...24, .eraser: 2...24]
+    static let sizes: [Tool: ClosedRange<Float>] = [.pen: 0.15...4, .highlighter: 3...24, .eraser: 2...24, .text: TextBoxes.sizes]
     @Published private var penWidth = NotebookModel.kept("notebookPenWidth", 0.6, .pen)
     @Published private var highlighterWidth = NotebookModel.kept("notebookHighlighterWidth", 9, .highlighter)
     @Published private var eraserRadius = NotebookModel.kept("notebookEraserRadius", 6, .eraser)
+    @Published private var textSize = NotebookModel.kept("notebookTextSize", 14, .text)
 
     private static func kept(_ key: String, _ fallback: Float, _ tool: Tool) -> Float {
         guard let v = UserDefaults.standard.object(forKey: key) as? NSNumber else { return fallback }
@@ -189,7 +204,7 @@ final class NotebookModel: NSObject, ObservableObject, PDFPageOverlayViewProvide
     }
 
     func size(of tool: Tool) -> Float {
-        switch tool { case .pen, .fading: penWidth; case .highlighter: highlighterWidth; case .eraser: eraserRadius }
+        switch tool { case .pen, .fading: penWidth; case .highlighter: highlighterWidth; case .eraser: eraserRadius; case .text: textSize }
     }
 
     func setSize(_ v: Float, of tool: Tool) {
@@ -197,6 +212,7 @@ final class NotebookModel: NSObject, ObservableObject, PDFPageOverlayViewProvide
         case .pen, .fading: penWidth = v; UserDefaults.standard.set(v, forKey: "notebookPenWidth")
         case .highlighter: highlighterWidth = v; UserDefaults.standard.set(v, forKey: "notebookHighlighterWidth")
         case .eraser: eraserRadius = v; UserDefaults.standard.set(v, forKey: "notebookEraserRadius")
+        case .text: textSize = v; UserDefaults.standard.set(v, forKey: "notebookTextSize")
         }
     }
 
@@ -213,7 +229,7 @@ final class NotebookModel: NSObject, ObservableObject, PDFPageOverlayViewProvide
     var palette: [UInt32] { palette(for: tool) }
     func palette(for tool: Tool) -> [UInt32] { tool == .highlighter ? highlighters : pens }
 
-    private let notebook: NotebookDocument
+    let notebook: NotebookDocument
     private var baseHash = ""
     private var base: PDFDocument?
     /** Each shown page's id in the notebook. */
@@ -221,6 +237,12 @@ final class NotebookModel: NSObject, ObservableObject, PDFPageOverlayViewProvide
     /** What's on the pages, by page id: strokes and pictures by their ids. */
     private(set) var strokes: [String: [String: NotebookStroke]] = [:]
     private(set) var pictures: [String: [String: NotebookImage]] = [:]
+    /** Text boxes, by page id, by their ids (see TextBoxes.swift). */
+    var texts: [String: [String: NotebookText]] = [:]
+    /** The box being typed in, if one is. */
+    var editingText: TextEdit?
+    /** Typing in a box ended: its page lets go of the box it typed in. */
+    var textEditorEnded: (() -> Void)?
     /** Pictures' images, by hash, once fetched. */
     private(set) var images: [String: CGImage] = [:]
     /** The pages showing now, by page id (each draws what's on its page). */
@@ -257,6 +279,7 @@ final class NotebookModel: NSObject, ObservableObject, PDFPageOverlayViewProvide
     func close() {
         guard !closed else { return }
         closed = true
+        endText()
         undoManager?.removeAllActions(withTarget: self)
         Task { await notebook.close() }
     }
@@ -283,6 +306,8 @@ final class NotebookModel: NSObject, ObservableObject, PDFPageOverlayViewProvide
         for s in notebook.strokes { strokes[s.page, default: [:]][s.id] = s }
         pictures = [:]
         for i in notebook.images { put(i) }
+        texts = [:]
+        for t in notebook.texts { texts[t.page, default: [:]][t.id] = t }
         pageIds = notebook.pages.map(\.id)
         bookmarks = Set(notebook.bookmarks)
         show(shown)
@@ -317,12 +342,12 @@ final class NotebookModel: NSObject, ObservableObject, PDFPageOverlayViewProvide
     // Where it was left (on any device): opened there, with the tool in hand.
     private let place = PlaceKeeper()
     private var placing = true
-    private var toolName: String { switch tool { case .pen: "pen"; case .highlighter: "highlighter"; case .fading: "fading"; case .eraser: "eraser" } }
+    private var toolName: String { switch tool { case .pen: "pen"; case .highlighter: "highlighter"; case .fading: "fading"; case .eraser: "eraser"; case .text: "text" } }
 
     private func restorePlace() async {
         if let (page, t) = try? await AppModel.shared.api.drivePlace(notebook.path) {
             if let page, page < pageIds.count { go(to: pageIds[page]) }
-            switch t { case "pen": tool = .pen; case "highlighter": tool = .highlighter; case "fading": tool = .fading; case "eraser": tool = .eraser; default: break }
+            switch t { case "pen": tool = .pen; case "highlighter": tool = .highlighter; case "fading": tool = .fading; case "eraser": tool = .eraser; case "text": tool = .text; default: break }
         }
         placing = false
     }
@@ -347,7 +372,7 @@ final class NotebookModel: NSObject, ObservableObject, PDFPageOverlayViewProvide
         }
     }
 
-    private func redraw(_ page: String) { overlays[page]?.view?.needsDisplay = true }
+    func redraw(_ page: String) { overlays[page]?.view?.needsDisplay = true }
 
     private func changed(_ changes: [NotebookChange]) {
         if changes.contains(where: { if case .pages = $0 { true } else if case .base = $0 { true } else { false } }) {
@@ -362,6 +387,8 @@ final class NotebookModel: NSObject, ObservableObject, PDFPageOverlayViewProvide
             case .image(let id, let image):
                 for (page, on) in pictures where on[id] != nil { pictures[page]?[id] = nil; redraw(page) }
                 if let image { put(image); redraw(image.page) }
+            case .text(let id, let text):
+                if editingText?.box.id != id { textChanged(id: id, text) }
             case .bookmarks:
                 bookmarks = Set(notebook.bookmarks)
             default: break
@@ -527,6 +554,24 @@ final class NotebookModel: NSObject, ObservableObject, PDFPageOverlayViewProvide
         updateUndo()
     }
 
+    /** A text box changed here ([before] → [after], none: not there): undoing puts [before] back. */
+    func recordTextUndo(before: NotebookText?, after: NotebookText?, name: String) {
+        guard let undo = undoManager else { return }
+        watch(undo)
+        undo.registerUndo(withTarget: self) { model in model.revertText(to: before, from: after, name: name) }
+        undo.setActionName(name)
+        updateUndo()
+    }
+
+    private func revertText(to: NotebookText?, from: NotebookText?, name: String) {
+        endText()
+        if let from { notebook.edit([.removeText(id: from.id)]); texts[from.page]?[from.id] = nil; redraw(from.page) }
+        if let to, pageIds.contains(to.page) { notebook.edit([.putText(text: to)]); texts[to.page, default: [:]][to.id] = to; redraw(to.page) }
+        undoManager?.registerUndo(withTarget: self) { model in model.revertText(to: from, from: to, name: name) }
+        undoManager?.setActionName(name)
+        updateUndo()
+    }
+
     func undo() { undoManager?.undo() }
     func redo() { undoManager?.redo() }
 
@@ -565,6 +610,11 @@ final class PageInk: NSView {
     private(set) var drawing: [Float]?
     /** Where the eraser last was: it takes what it passed over since, not just where events land. */
     private var rubbed: CGPoint?
+    /** With the text tool: the box pressed on (to type in, or to move if dragged), and where it's dragged to. */
+    private var pressedText: (box: NotebookText, at: CGPoint)?
+    private var movingTo: CGPoint?
+    /** Where a box on this page is being typed in. */
+    private var editor: TextBoxEditor?
 
     init(model: NotebookModel, page: PDFPage, id: String, in pdfView: PDFView) {
         self.model = model
@@ -602,6 +652,12 @@ final class PageInk: NSView {
             ctx.restoreGState()
         }
         for s in (model.strokes[id] ?? [:]).values { draw(s, in: ctx) }
+        // Text over the ink; the box being typed in shows in its editor instead, a box being moved where it's going.
+        for t in model.texts(on: id) where t.id != model.editingText?.box.id {
+            var shown = t
+            if let pressed = pressedText, pressed.box.id == t.id, let to = movingTo { shown.rect[0] = Float(to.x); shown.rect[1] = Float(to.y) }
+            TextBoxes.draw(shown, in: ctx)
+        }
         if let fading = model.fading[id], !fading.isEmpty {
             ctx.setAlpha(model.fadingAlpha)
             ctx.beginTransparencyLayer(auxiliaryInfo: nil)
@@ -646,7 +702,7 @@ final class PageInk: NSView {
 
     // ---- the pen and the eraser ----
 
-    override func resetCursorRects() { addCursorRect(bounds, cursor: .crosshair) }
+    override func resetCursorRects() { addCursorRect(bounds, cursor: model?.tool == .text ? .iBeam : .crosshair) }
 
     /** Where [event] is, in the notebook's terms. */
     private func point(_ event: NSEvent) -> CGPoint? {
@@ -659,6 +715,17 @@ final class PageInk: NSView {
 
     override func mouseDown(with event: NSEvent) {
         guard let model, let p = point(event) else { return }
+        // A click away from the box being typed in: done with it.
+        if model.editingText != nil { model.endText() }
+        if model.tool == .text {
+            if let box = model.texts(on: id).first(where: { TextBoxes.contains($0, p) }) {
+                pressedText = (box, p)
+                movingTo = nil
+            } else {
+                type(in: model.newText(at: p, on: id, pageWidth: page.bounds(for: .cropBox).width), existing: false)
+            }
+            return
+        }
         if model.tool == .eraser {
             rubbed = nil
             model.beginRub()
@@ -672,6 +739,14 @@ final class PageInk: NSView {
 
     override func mouseDragged(with event: NSEvent) {
         guard let model, let p = point(event) else { return }
+        if let pressed = pressedText {
+            // Dragged more than a little: the box moves (it keeps where it was grabbed).
+            if movingTo != nil || hypot(p.x - pressed.at.x, p.y - pressed.at.y) > 3 {
+                movingTo = CGPoint(x: CGFloat(pressed.box.rect[0]) + p.x - pressed.at.x, y: CGFloat(pressed.box.rect[1]) + p.y - pressed.at.y)
+                needsDisplay = true
+            }
+            return
+        }
         if model.tool == .eraser { return rub(to: p) }
         guard drawing != nil else { return }
         drawing! += [Float(p.x), Float(p.y), pressure(event)]
@@ -679,11 +754,63 @@ final class PageInk: NSView {
     }
 
     override func mouseUp(with event: NSEvent) {
+        if let pressed = pressedText, let model {
+            pressedText = nil
+            if let to = movingTo { movingTo = nil; model.moveText(pressed.box, to: to) } else { type(in: pressed.box, existing: true) }
+            needsDisplay = true
+            return
+        }
         if let drawing, let model { model.put(model.stroke(drawing, on: id)) }
         if rubbed != nil { model?.endRub() }
         drawing = nil
         rubbed = nil
         needsDisplay = true
+    }
+
+    // ---- typing in a text box ----
+
+    /** Types in [box] here: an editor over it, set as it is at the page's zoom. */
+    private func type(in box: NotebookText, existing: Bool) {
+        guard let model else { return }
+        model.beginText(box, existing: existing)
+        let e = TextBoxEditor.make()
+        e.string = box.text
+        e.onChange = { [weak self] text in
+            MainActor.assumeIsolated { self?.model?.typed(text); self?.placeEditor() }
+        }
+        e.onDone = { [weak self] in MainActor.assumeIsolated { self?.model?.endText() } }
+        editor = e
+        addSubview(e)
+        placeEditor()
+        window?.makeFirstResponder(e)
+        e.setSelectedRange(NSRange(location: (e.string as NSString).length, length: 0))
+        model.textEditorEnded = { [weak self] in self?.dropEditor() }
+        needsDisplay = true
+    }
+
+    /** The editor over its box (as the page is zoomed now). */
+    private func placeEditor() {
+        guard let editor, let model, let box = model.editingText?.box, box.rect.count == 4, let t = fromNotebook else { return }
+        let scale = hypot(t.a, t.b)
+        let line = CGFloat(box.size) * TextBoxes.line
+        // One line more than it has, so a line being wrapped onto isn't cut off before the box grows.
+        let r = CGRect(x: CGFloat(box.rect[0]), y: CGFloat(box.rect[1]), width: CGFloat(box.rect[2]), height: max(CGFloat(box.rect[3]), line) + line).applying(t)
+        editor.frame = r
+        editor.textContainer?.containerSize = CGSize(width: r.width, height: .greatestFiniteMagnitude)
+        editor.style(size: box.size, color: box.color, scale: scale)
+    }
+
+    private func dropEditor() {
+        guard let editor else { return }
+        if window?.firstResponder === editor { window?.makeFirstResponder(pdfView) }
+        editor.removeFromSuperview()
+        self.editor = nil
+        needsDisplay = true
+    }
+
+    override func setFrameSize(_ newSize: NSSize) {
+        super.setFrameSize(newSize)
+        placeEditor()
     }
 
     private func rub(to p: CGPoint) {
