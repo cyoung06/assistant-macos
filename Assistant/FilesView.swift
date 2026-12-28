@@ -428,8 +428,15 @@ struct FilePreview: View {
     var body: some View {
         VStack(spacing: 0) {
             HStack(spacing: 8) {
-                Image(systemName: driveIcon(kind)).foregroundStyle(.secondary)
-                Text(entry.name).font(.headline).lineLimit(1).truncationMode(.middle)
+                // The file's icon and name drag it (to Finder, another folder, another app), as a
+                // document window's title does; what's shown below keeps its own drags (a pen on a page).
+                HStack(spacing: 8) {
+                    Image(systemName: driveIcon(kind)).foregroundStyle(.secondary)
+                    Text(entry.name).font(.headline).lineLimit(1).truncationMode(.middle)
+                }
+                .contentShape(Rectangle())
+                .onDrag { DriveStore.provider(entry) }
+                .help("Drag to move or copy this file")
                 Text(driveSize(entry.size)).font(.caption).foregroundStyle(.secondary)
                 if driveReadOnly(entry.path) { Text("From PLMS · read-only").font(.caption).foregroundStyle(.secondary) }
                 Spacer()
@@ -449,7 +456,6 @@ struct FilePreview: View {
             content.frame(maxWidth: .infinity, maxHeight: .infinity)
             LinkedFrom(path: entry.path)
         }
-        .onDrag { DriveStore.provider(entry) }
         .task(id: entry) { await load() }
         .onDisappear { player?.pause() }
     }
