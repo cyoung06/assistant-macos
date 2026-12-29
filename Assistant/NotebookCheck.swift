@@ -79,7 +79,8 @@ enum NotebookCheck {
         model.color = 2
         // Where the mouse lands: the page's overlay, as PDFKit hit-tests it in markup mode.
         let hit = view.window?.contentView?.hitTest(view.window!.contentView!.convert(event(.leftMouseDown, points[0]).locationInWindow, from: nil))
-        check("the pen goes to the page's overlay\(hit === ink ? "" : " (got \(hit.map { String(describing: type(of: $0)) } ?? "nothing"))")", hit === ink)
+        // PDFKit can make more than one overlay for a page (each is redrawn on a change): any of this page's.
+        check("the pen goes to the page's overlay", (hit as? PageInk)?.id == ink.id)
         gesture {
             ink.mouseDown(with: event(.leftMouseDown, points[0]))
             for p in points.dropFirst() { ink.mouseDragged(with: event(.leftMouseDragged, p)) }
@@ -160,7 +161,8 @@ enum NotebookCheck {
         check("done typing, its editor goes", find(TextBoxEditor.self, in: ink) == nil && model.editingText == nil)
         if let box {
             check("the server writes it into the PDF", await written(path) { $0.contains(box.id) })
-            // Dragged by its text to the right.
+            // The arrow: the box picked and dragged to the right, then back with undo.
+            model.tool = .select
             let grab = CGPoint(x: at.x + 10, y: at.y)
             gesture {
                 ink.mouseDown(with: event(.leftMouseDown, grab))
@@ -169,11 +171,48 @@ enum NotebookCheck {
                 ink.mouseUp(with: event(.leftMouseUp, CGPoint(x: grab.x + 60, y: grab.y)))
             }
             let movedX = model.texts[ink.id]?[box.id]?.rect.first ?? 0
-            check("dragging it moves it (x \(box.rect[0]) → \(movedX))", abs(movedX - box.rect[0] - 60) < 1 && model.editingText == nil)
+            check("the arrow selects it and drags it (x \(box.rect[0]) → \(movedX))", abs(movedX - box.rect[0] - 60) < 1 && model.selection == [Selected(kind: .text, id: box.id)])
+            check("the server has it moved", await written(path) { $0.contains(box.id) })
             model.undo()
             check("undo puts it back where it was", abs((model.texts[ink.id]?[box.id]?.rect.first ?? 0) - box.rect[0]) < 1)
+
+            // Its corner dragged out: twice as big (its text too).
+            let frame = model.selectionBounds ?? .zero
+            let corner = CGPoint(x: frame.maxX + 4, y: frame.maxY + 4)
+            let far = CGPoint(x: frame.minX - 4 + (corner.x - frame.minX + 4) * 2, y: frame.minY - 4 + (corner.y - frame.minY + 4) * 2)
+            func onPage(_ q: CGPoint) -> CGPoint { CGPoint(x: crop.minX + q.x, y: crop.maxY - q.y) }
+            gesture {
+                ink.mouseDown(with: event(.leftMouseDown, onPage(corner)))
+                ink.mouseDragged(with: event(.leftMouseDragged, onPage(far)))
+                ink.mouseUp(with: event(.leftMouseUp, onPage(far)))
+            }
+            let big = model.texts[ink.id]?[box.id]
+            check("its corner scales it (size \(box.size) → \(big?.size ?? 0))", abs((big?.size ?? 0) - box.size * 2) < 0.5)
             model.undo()
-            check("undo again takes the box away", model.texts[ink.id]?[box.id] == nil)
+
+            // A copy pasted beside it, then the copy deleted with the Delete key.
+            model.select([Selected(kind: .text, id: box.id)], on: ink.id)
+            model.copySelection()
+            gesture { model.paste(on: ink.id) }
+            let copies = model.texts(on: ink.id).filter { $0.id != box.id && $0.text == box.text }
+            check("⌘C ⌘V puts a copy beside it, selected", copies.count == 1 && model.selection == [Selected(kind: .text, id: copies.first?.id ?? "")])
+            let delete = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: window.windowNumber, context: nil, characters: "\u{7f}", charactersIgnoringModifiers: "\u{7f}", isARepeat: false, keyCode: 51)!
+            gesture { ink.keyDown(with: delete) }
+            check("Delete removes what's selected", model.texts(on: ink.id).count == 1 && model.texts[ink.id]?[box.id] != nil)
+
+            // Dragged around on an empty spot: the box is selected; Delete; undo brings it back.
+            let a0 = onPage(CGPoint(x: CGFloat(box.rect[0]) - 20, y: CGFloat(box.rect[1]) - 20)), a1 = onPage(CGPoint(x: CGFloat(box.rect[0]) + 40, y: CGFloat(box.rect[1]) + 10))
+            gesture {
+                ink.mouseDown(with: event(.leftMouseDown, a0))
+                ink.mouseDragged(with: event(.leftMouseDragged, a1))
+                ink.mouseUp(with: event(.leftMouseUp, a1))
+            }
+            check("dragging around it selects it", model.selection == [Selected(kind: .text, id: box.id)])
+            gesture { ink.keyDown(with: delete) }
+            check("and Delete removes it", model.texts[ink.id]?[box.id] == nil)
+            model.undo()
+            check("undo brings it back", model.texts[ink.id]?[box.id] != nil)
+            gesture { model.deleteSelection() }
             check("the server takes it out of the PDF", await written(path) { !$0.contains(box.id) })
         }
         model.tool = .pen

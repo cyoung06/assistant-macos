@@ -82,6 +82,7 @@
 		BAA2339C9EC23E2AD3341195 /* ExportView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 93CE48D6B5BAA49E8EA2AE63 /* ExportView.swift */; };
 		C087FE8C88C684A1438A9F1C /* PdfPassword.swift in Sources */ = {isa = PBXBuildFile; fileRef = 101A063DAEE4DFBF12011641 /* PdfPassword.swift */; };
 		C60E362C5D9BBDBD272D3A78 /* NoteEditorCheck.swift in Sources */ = {isa = PBXBuildFile; fileRef = BFC7A44C26FCDF2538EBD0A9 /* NoteEditorCheck.swift */; };
+		DB323EAFA4369AFA9D766498 /* NotebookSelection.swift in Sources */ = {isa = PBXBuildFile; fileRef = 02D0053BA626C4610846B23E /* NotebookSelection.swift */; };
 		DEAA3CBB62477FF1241A502C /* DriveDomain.swift in Sources */ = {isa = PBXBuildFile; fileRef = E70C85F1D0A801931F056B50 /* DriveDomain.swift */; };
 		DECBBB1F45D12FB48F876350 /* NoteDocument.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0152D8A8F0B3D64B2F303BA4 /* NoteDocument.swift */; };
 		DFB0915F2F854BEAB4F02E3D /* Provider.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7B1F836DDBEDA27A10B24129 /* Provider.swift */; };
@@ -146,6 +147,7 @@
 
 /* Begin PBXFileReference section */
 		0152D8A8F0B3D64B2F303BA4 /* NoteDocument.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NoteDocument.swift; sourceTree = "<group>"; };
+		02D0053BA626C4610846B23E /* NotebookSelection.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NotebookSelection.swift; sourceTree = "<group>"; };
 		02FB9215530C7E1A5CE8B3BB /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist; path = Info.plist; sourceTree = "<group>"; };
 		080FB3FD0DAD23681090B016 /* TrashView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TrashView.swift; sourceTree = "<group>"; };
 		0A1A4B8C0DF6503075DECD0D /* ShareExtension.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = ShareExtension.appex; sourceTree = BUILT_PRODUCTS_DIR; };
@@ -396,6 +398,7 @@
 			isa = PBXGroup;
 			children = (
 				97C0D614CC954BB7842F4C37 /* NotebookDocument.swift */,
+				02D0053BA626C4610846B23E /* NotebookSelection.swift */,
 				252657F076C22485CC70395F /* NotebookView.swift */,
 				A2FA18D79B7D896844027886 /* TextBoxes.swift */,
 			);
@@ -648,6 +651,7 @@
 				287870AAE83FEDB481B847ED /* NotePreview.swift in Sources */,
 				0EE14E1C1EBB098919D98EE7 /* NotebookCheck.swift in Sources */,
 				13EAE8E66F864C5572C361C6 /* NotebookDocument.swift in Sources */,
+				DB323EAFA4369AFA9D766498 /* NotebookSelection.swift in Sources */,
 				291EB8F3A7325C5099807962 /* NotebookView.swift in Sources */,
 				1153ECFC92CB08AA3543952D /* PaletteView.swift in Sources */,
 				C087FE8C88C684A1438A9F1C /* PdfPassword.swift in Sources */,

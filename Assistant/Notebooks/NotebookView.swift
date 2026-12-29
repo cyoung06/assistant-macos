@@ -89,9 +89,9 @@ extension NotebookView {
     /** The pen, highlighter and eraser, and the colours: a pill over the page's edge, as on the tablet. */
     private var tools: some View {
         VStack(spacing: 10) {
-            ForEach([(NotebookModel.Tool.pen, "Pen", "pencil"), (.highlighter, "Highlighter", "highlighter"), (.fading, "Fading Pen (gone 4 s after you stop)", "scribble.variable"), (.eraser, "Eraser", "eraser"), (.text, "Text (click to type, drag a box to move it)", "textformat")], id: \.1) { tool, name, symbol in
+            ForEach([(NotebookModel.Tool.select, "Select (click or drag around things; drag to move, corners to resize, Delete to remove)", "cursorarrow"), (.pen, "Pen", "pencil"), (.highlighter, "Highlighter", "highlighter"), (.fading, "Fading Pen (gone 4 s after you stop)", "scribble.variable"), (.eraser, "Eraser", "eraser"), (.text, "Text (click to type a new box, click a box to edit it)", "textformat")], id: \.1) { tool, name, symbol in
                 // Picked again, a tool shows its size (as on the tablet).
-                Button { if model.tool == tool && tool != .fading { sizing = tool } else { model.tool = tool } } label: {
+                Button { if model.tool == tool && tool != .fading && tool != .select { sizing = tool } else { model.tool = tool } } label: {
                     Image(systemName: symbol)
                         .font(.system(size: 15, weight: .medium))
                         .frame(width: 30, height: 30)
@@ -99,13 +99,13 @@ extension NotebookView {
                         .foregroundStyle(model.tool == tool ? Color.accentColor : Color.primary)
                 }
                 .buttonStyle(.plain)
-                .help(tool == .fading ? name : "\(name) (click again for its size)")
+                .help(tool == .fading || tool == .select ? name : "\(name) (click again for its size)")
                 .accessibilityLabel(name)
                 .popover(isPresented: Binding(get: { sizing == tool }, set: { if !$0 { sizing = nil } }), arrowEdge: .leading) {
                     SizePicker(model: model, tool: tool, name: name)
                 }
             }
-            if model.tool != .eraser && model.tool != .fading {
+            if model.tool != .eraser && model.tool != .fading && model.tool != .select {
                 Divider().frame(width: 22)
                 ForEach(Array(model.palette.enumerated()), id: \.offset) { i, argb in
                     Button { model.color = i } label: {
@@ -175,16 +175,17 @@ private let highlighters: [UInt32] = [0x66ffd600, 0x6634c759, 0x66ff7eb6, 0x6640
 @MainActor
 final class NotebookModel: NSObject, ObservableObject, PDFPageOverlayViewProvider {
     /** [fading]: a pen whose writing fades 4 s after the last stroke (to point things out); never kept. */
-    enum Tool { case pen, highlighter, fading, eraser, text }
+    enum Tool { case pen, highlighter, fading, eraser, text, select }
 
     @Published var status = "Opening…"
     @Published var tool: Tool = .pen {
         // Another tool picked: the fading pen's writing goes now.
         didSet {
             if oldValue == .fading && tool != .fading && !fading.isEmpty && fadingAlpha == 1 { fadeLater(after: 0) }
-            // Another tool: typing in a box is done.
-            if tool != .text { endText() }
-            for o in overlays.values { if let v = o.view { v.window?.invalidateCursorRects(for: v) } }
+            // Another tool: typing in a box is done, what was selected isn't.
+            if tool != .text && tool != .select { endText() }
+            if tool != .select { selectNone() }
+            for o in overlays.values.joined() { if let v = o.view { v.window?.invalidateCursorRects(for: v) } }
         }
     }
     @Published var color = 0
@@ -204,12 +205,12 @@ final class NotebookModel: NSObject, ObservableObject, PDFPageOverlayViewProvide
     }
 
     func size(of tool: Tool) -> Float {
-        switch tool { case .pen, .fading: penWidth; case .highlighter: highlighterWidth; case .eraser: eraserRadius; case .text: textSize }
+        switch tool { case .pen, .fading, .select: penWidth; case .highlighter: highlighterWidth; case .eraser: eraserRadius; case .text: textSize }
     }
 
     func setSize(_ v: Float, of tool: Tool) {
         switch tool {
-        case .pen, .fading: penWidth = v; UserDefaults.standard.set(v, forKey: "notebookPenWidth")
+        case .pen, .fading, .select: penWidth = v; UserDefaults.standard.set(v, forKey: "notebookPenWidth")
         case .highlighter: highlighterWidth = v; UserDefaults.standard.set(v, forKey: "notebookHighlighterWidth")
         case .eraser: eraserRadius = v; UserDefaults.standard.set(v, forKey: "notebookEraserRadius")
         case .text: textSize = v; UserDefaults.standard.set(v, forKey: "notebookTextSize")
@@ -235,8 +236,11 @@ final class NotebookModel: NSObject, ObservableObject, PDFPageOverlayViewProvide
     /** Each shown page's id in the notebook. */
     private var idOf: [ObjectIdentifier: String] = [:]
     /** What's on the pages, by page id: strokes and pictures by their ids. */
-    private(set) var strokes: [String: [String: NotebookStroke]] = [:]
-    private(set) var pictures: [String: [String: NotebookImage]] = [:]
+    var strokes: [String: [String: NotebookStroke]] = [:]
+    var pictures: [String: [String: NotebookImage]] = [:]
+    /** What the arrow has selected, on [selectionPage] (see NotebookSelection.swift). */
+    var selection: Set<Selected> = []
+    var selectionPage: String?
     /** Text boxes, by page id, by their ids (see TextBoxes.swift). */
     var texts: [String: [String: NotebookText]] = [:]
     /** The box being typed in, if one is. */
@@ -246,7 +250,8 @@ final class NotebookModel: NSObject, ObservableObject, PDFPageOverlayViewProvide
     /** Pictures' images, by hash, once fetched. */
     private(set) var images: [String: CGImage] = [:]
     /** The pages showing now, by page id (each draws what's on its page). */
-    private var overlays: [String: Weak] = [:]
+    /** Every overlay PDFKit has made for a page and still shows (it can make more than one). */
+    private var overlays: [String: [Weak]] = [:]
     private var closed = false
 
     private struct Weak { weak var view: PageInk? }
@@ -342,12 +347,12 @@ final class NotebookModel: NSObject, ObservableObject, PDFPageOverlayViewProvide
     // Where it was left (on any device): opened there, with the tool in hand.
     private let place = PlaceKeeper()
     private var placing = true
-    private var toolName: String { switch tool { case .pen: "pen"; case .highlighter: "highlighter"; case .fading: "fading"; case .eraser: "eraser"; case .text: "text" } }
+    private var toolName: String { switch tool { case .pen: "pen"; case .highlighter: "highlighter"; case .fading: "fading"; case .eraser: "eraser"; case .text: "text"; case .select: "select" } }
 
     private func restorePlace() async {
         if let (page, t) = try? await AppModel.shared.api.drivePlace(notebook.path) {
             if let page, page < pageIds.count { go(to: pageIds[page]) }
-            switch t { case "pen": tool = .pen; case "highlighter": tool = .highlighter; case "fading": tool = .fading; case "eraser": tool = .eraser; case "text": tool = .text; default: break }
+            switch t { case "pen": tool = .pen; case "highlighter": tool = .highlighter; case "fading": tool = .fading; case "eraser": tool = .eraser; case "text": tool = .text; case "select": tool = .select; default: break }
         }
         placing = false
     }
@@ -362,6 +367,8 @@ final class NotebookModel: NSObject, ObservableObject, PDFPageOverlayViewProvide
         return (doc.page(at: 0)?.copy() as? PDFPage) ?? PDFPage()
     }
 
+    func putPicture(_ i: NotebookImage) { put(i) }
+
     private func put(_ i: NotebookImage) {
         pictures[i.page, default: [:]][i.id] = i
         guard images[i.blob] == nil else { return }
@@ -372,7 +379,7 @@ final class NotebookModel: NSObject, ObservableObject, PDFPageOverlayViewProvide
         }
     }
 
-    func redraw(_ page: String) { overlays[page]?.view?.needsDisplay = true }
+    func redraw(_ page: String) { for o in overlays[page] ?? [] { o.view?.needsDisplay = true } }
 
     private func changed(_ changes: [NotebookChange]) {
         if changes.contains(where: { if case .pages = $0 { true } else if case .base = $0 { true } else { false } }) {
@@ -402,7 +409,7 @@ final class NotebookModel: NSObject, ObservableObject, PDFPageOverlayViewProvide
         MainActor.assumeIsolated {
             guard let id = idOf[ObjectIdentifier(page)] else { return nil }
             let ink = PageInk(model: self, page: page, id: id, in: view)
-            overlays[id] = Weak(view: ink)
+            overlays[id] = (overlays[id] ?? []).filter { $0.view != nil } + [Weak(view: ink)]
             return ink
         }
     }
@@ -426,6 +433,7 @@ final class NotebookModel: NSObject, ObservableObject, PDFPageOverlayViewProvide
     func deletePage() {
         guard pageIds.indices.contains(current), pageIds.count > 1 else { return }
         forgetUndo()
+        selectNone()
         notebook.edit([.removePage(id: pageIds[current])])
         Task { await rebuild() }
     }
@@ -572,6 +580,10 @@ final class NotebookModel: NSObject, ObservableObject, PDFPageOverlayViewProvide
         updateUndo()
     }
 
+    /** The undo the notebook's changes go to (watched, so the buttons follow it). */
+    var undoManagerForEdits: UndoManager? { undoManager.map { watch($0); return $0 } }
+    func undoChanged() { updateUndo() }
+
     func undo() { undoManager?.undo() }
     func redo() { undoManager?.redo() }
 
@@ -610,9 +622,11 @@ final class PageInk: NSView {
     private(set) var drawing: [Float]?
     /** Where the eraser last was: it takes what it passed over since, not just where events land. */
     private var rubbed: CGPoint?
-    /** With the text tool: the box pressed on (to type in, or to move if dragged), and where it's dragged to. */
-    private var pressedText: (box: NotebookText, at: CGPoint)?
-    private var movingTo: CGPoint?
+    /** The arrow's drag: what it does, where it started, and what was selected as it was then. */
+    private enum ArrowDrag { case move, scale(anchor: CGPoint, from: CGPoint), width(anchor: CGFloat, left: Bool), around }
+    private var arrow: (drag: ArrowDrag, at: CGPoint, base: PageItems, moved: Bool)?
+    /** The box being dragged around things (to select what it touches). */
+    private var around: CGRect?
     /** Where a box on this page is being typed in. */
     private var editor: TextBoxEditor?
 
@@ -652,12 +666,9 @@ final class PageInk: NSView {
             ctx.restoreGState()
         }
         for s in (model.strokes[id] ?? [:]).values { draw(s, in: ctx) }
-        // Text over the ink; the box being typed in shows in its editor instead, a box being moved where it's going.
-        for t in model.texts(on: id) where t.id != model.editingText?.box.id {
-            var shown = t
-            if let pressed = pressedText, pressed.box.id == t.id, let to = movingTo { shown.rect[0] = Float(to.x); shown.rect[1] = Float(to.y) }
-            TextBoxes.draw(shown, in: ctx)
-        }
+        // Text over the ink; the box being typed in shows in its editor instead.
+        for t in model.texts(on: id) where t.id != model.editingText?.box.id { TextBoxes.draw(t, in: ctx) }
+        drawSelection(model, scale: hypot(t.a, t.b), in: ctx)
         if let fading = model.fading[id], !fading.isEmpty {
             ctx.setAlpha(model.fadingAlpha)
             ctx.beginTransparencyLayer(auxiliaryInfo: nil)
@@ -702,7 +713,148 @@ final class PageInk: NSView {
 
     // ---- the pen and the eraser ----
 
-    override func resetCursorRects() { addCursorRect(bounds, cursor: model?.tool == .text ? .iBeam : .crosshair) }
+    override func resetCursorRects() { addCursorRect(bounds, cursor: model?.tool == .text ? .iBeam : model?.tool == .select ? .arrow : .crosshair) }
+
+    // ---- the arrow ----
+
+    override var acceptsFirstResponder: Bool { model?.tool == .select }
+
+    /** The selection's box (dashed) and its handles (corners scale; a text box alone also has sides for its width), and the box being dragged around things. */
+    private func drawSelection(_ model: NotebookModel, scale: CGFloat, in ctx: CGContext) {
+        let px = 1 / max(scale, 0.01)
+        if let r = around {
+            ctx.setFillColor(NSColor.controlAccentColor.withAlphaComponent(0.08).cgColor)
+            ctx.fill(r)
+            ctx.setStrokeColor(NSColor.controlAccentColor.cgColor)
+            ctx.setLineWidth(px)
+            ctx.stroke(r)
+        }
+        guard model.selectionPage == id, let r = model.selectionBounds?.insetBy(dx: -4 * px, dy: -4 * px) else { return }
+        ctx.setStrokeColor(NSColor.controlAccentColor.cgColor)
+        ctx.setLineWidth(px)
+        ctx.setLineDash(phase: 0, lengths: [4 * px, 3 * px])
+        ctx.stroke(r)
+        ctx.setLineDash(phase: 0, lengths: [])
+        for h in handles(r, model) {
+            let box = CGRect(x: h.x - 4 * px, y: h.y - 4 * px, width: 8 * px, height: 8 * px)
+            ctx.setFillColor(NSColor.white.cgColor)
+            ctx.fill(box)
+            ctx.stroke(box)
+        }
+    }
+
+    /** Where the handles are on [r]: the corners, then (a text box alone) the middles of its sides. */
+    private func handles(_ r: CGRect, _ model: NotebookModel) -> [CGPoint] {
+        var out = [CGPoint(x: r.minX, y: r.minY), CGPoint(x: r.maxX, y: r.minY), CGPoint(x: r.minX, y: r.maxY), CGPoint(x: r.maxX, y: r.maxY)]
+        if model.selection.count == 1, model.selection.first?.kind == .text { out += [CGPoint(x: r.minX, y: r.midY), CGPoint(x: r.maxX, y: r.midY)] }
+        return out
+    }
+
+    private var px: CGFloat { fromNotebook.map { 1 / max(hypot($0.a, $0.b), 0.01) } ?? 1 }
+
+    private func arrowDown(_ model: NotebookModel, _ p: CGPoint, _ event: NSEvent) {
+        window?.makeFirstResponder(self)
+        let slack = 4 * px
+        // A text box double-clicked: typed in.
+        if event.clickCount == 2, let hit = model.item(at: p, on: id, slack: slack), hit.kind == .text, let box = model.texts[id]?[hit.id] {
+            model.selectNone()
+            type(in: box, existing: true)
+            return
+        }
+        // A handle of what's selected: scale it (a side: a text box's width).
+        if model.selectionPage == id, let r = model.selectionBounds?.insetBy(dx: -4 * px, dy: -4 * px) {
+            let hs = handles(r, model)
+            if let i = hs.firstIndex(where: { hypot($0.x - p.x, $0.y - p.y) <= 7 * px }) {
+                let base = model.selectedItems
+                if i >= 4 { arrow = (.width(anchor: i == 4 ? r.maxX : r.minX, left: i == 4), p, base, false) }
+                else { arrow = (.scale(anchor: hs[3 - i], from: hs[i]), p, base, false) }
+                return
+            }
+        }
+        if let hit = model.item(at: p, on: id, slack: slack) {
+            var picked = model.selectionPage == id ? model.selection : []
+            if event.modifierFlags.contains(.shift) { if picked.contains(hit) { picked.remove(hit) } else { picked.insert(hit) } }
+            else if !picked.contains(hit) { picked = [hit] }
+            model.select(picked, on: id)
+            arrow = (.move, p, model.selectedItems, false)
+            return
+        }
+        if !event.modifierFlags.contains(.shift) { model.selectNone() }
+        arrow = (.around, p, PageItems(), false)
+        around = CGRect(origin: p, size: .zero)
+    }
+
+    private func arrowDragged(_ model: NotebookModel, _ p: CGPoint) {
+        guard var a = arrow else { return }
+        switch a.drag {
+        case .around:
+            around = CGRect(x: min(a.at.x, p.x), y: min(a.at.y, p.y), width: abs(p.x - a.at.x), height: abs(p.y - a.at.y))
+            needsDisplay = true
+            return
+        case .move:
+            model.show(NotebookModel.applying(CGAffineTransform(translationX: p.x - a.at.x, y: p.y - a.at.y), to: a.base), on: id)
+        case .scale(let anchor, let from):
+            // Uniform, about the opposite corner: as far as the corner's dragged along its diagonal.
+            let d0 = hypot(from.x - anchor.x, from.y - anchor.y)
+            let d1 = ((p.x - anchor.x) * (from.x - anchor.x) + (p.y - anchor.y) * (from.y - anchor.y)) / max(d0, 0.001)
+            let s = max(0.1, d1 / max(d0, 0.001))
+            let m = CGAffineTransform(translationX: -anchor.x, y: -anchor.y).concatenating(CGAffineTransform(scaleX: s, y: s)).concatenating(CGAffineTransform(translationX: anchor.x, y: anchor.y))
+            model.show(NotebookModel.applying(m, to: a.base), on: id)
+        case .width(let anchor, let left):
+            guard var t = a.base.texts.first else { return }
+            let w = max(24, left ? anchor - p.x : p.x - anchor)
+            t.rect[0] = Float(left ? anchor - w : CGFloat(t.rect[0]))
+            t.rect[2] = Float(w)
+            t.rect[3] = Float(TextBoxes.height(t.text, width: w, size: CGFloat(t.size)))
+            model.show(PageItems(texts: [t]), on: id)
+        }
+        a.moved = true
+        arrow = a
+    }
+
+    private func arrowUp(_ model: NotebookModel) {
+        guard let a = arrow else { return }
+        arrow = nil
+        if case .around = a.drag {
+            if let r = around, r.width > 1 || r.height > 1 { model.select(model.items(in: r, on: id).union(model.selectionPage == id ? model.selection : []), on: id) }
+            around = nil
+            needsDisplay = true
+            return
+        }
+        guard a.moved else { return }
+        let name: String = switch a.drag { case .move: "Move"; case .width: "Width"; default: "Resize" }
+        model.commit(before: a.base, after: model.selectedItems, name: name)
+    }
+
+    override func keyDown(with event: NSEvent) {
+        guard let model, model.tool == .select else { return super.keyDown(with: event) }
+        let command = event.modifierFlags.intersection(.deviceIndependentFlagsMask) == .command
+        switch (event.keyCode, command, event.charactersIgnoringModifiers) {
+        case (51, false, _), (117, false, _): model.deleteSelection()
+        case (53, false, _): model.selectNone()
+        case (36, false, _):
+            // Return: the one text box selected, typed in.
+            if model.selection.count == 1, let one = model.selection.first, one.kind == .text, let box = model.texts[id]?[one.id] { model.selectNone(); type(in: box, existing: true) }
+        case (_, true, "d"): model.duplicateSelection()
+        default: super.keyDown(with: event)
+        }
+    }
+
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        guard window?.firstResponder === self, let model, model.tool == .select, event.modifierFlags.intersection(.deviceIndependentFlagsMask) == .command else { return super.performKeyEquivalent(with: event) }
+        switch event.charactersIgnoringModifiers {
+        case "c": model.copySelection(); return true
+        case "x": model.copySelection(); model.deleteSelection(); return true
+        case "v": model.paste(on: id); return true
+        case "d": model.duplicateSelection(); return true
+        default: return super.performKeyEquivalent(with: event)
+        }
+    }
+
+    @objc func copy(_ sender: Any?) { model?.copySelection() }
+    @objc func cut(_ sender: Any?) { model?.copySelection(); model?.deleteSelection() }
+    @objc func paste(_ sender: Any?) { model?.paste(on: id) }
+    @objc func delete(_ sender: Any?) { model?.deleteSelection() }
 
     /** Where [event] is, in the notebook's terms. */
     private func point(_ event: NSEvent) -> CGPoint? {
@@ -717,10 +869,10 @@ final class PageInk: NSView {
         guard let model, let p = point(event) else { return }
         // A click away from the box being typed in: done with it.
         if model.editingText != nil { model.endText() }
+        if model.tool == .select { return arrowDown(model, p, event) }
         if model.tool == .text {
             if let box = model.texts(on: id).first(where: { TextBoxes.contains($0, p) }) {
-                pressedText = (box, p)
-                movingTo = nil
+                type(in: box, existing: true)
             } else {
                 type(in: model.newText(at: p, on: id, pageWidth: page.bounds(for: .cropBox).width), existing: false)
             }
@@ -739,14 +891,7 @@ final class PageInk: NSView {
 
     override func mouseDragged(with event: NSEvent) {
         guard let model, let p = point(event) else { return }
-        if let pressed = pressedText {
-            // Dragged more than a little: the box moves (it keeps where it was grabbed).
-            if movingTo != nil || hypot(p.x - pressed.at.x, p.y - pressed.at.y) > 3 {
-                movingTo = CGPoint(x: CGFloat(pressed.box.rect[0]) + p.x - pressed.at.x, y: CGFloat(pressed.box.rect[1]) + p.y - pressed.at.y)
-                needsDisplay = true
-            }
-            return
-        }
+        if model.tool == .select { return arrowDragged(model, p) }
         if model.tool == .eraser { return rub(to: p) }
         guard drawing != nil else { return }
         drawing! += [Float(p.x), Float(p.y), pressure(event)]
@@ -754,12 +899,7 @@ final class PageInk: NSView {
     }
 
     override func mouseUp(with event: NSEvent) {
-        if let pressed = pressedText, let model {
-            pressedText = nil
-            if let to = movingTo { movingTo = nil; model.moveText(pressed.box, to: to) } else { type(in: pressed.box, existing: true) }
-            needsDisplay = true
-            return
-        }
+        if let model, model.tool == .select { return arrowUp(model) }
         if let drawing, let model { model.put(model.stroke(drawing, on: id)) }
         if rubbed != nil { model?.endRub() }
         drawing = nil
